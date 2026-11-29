@@ -399,14 +399,15 @@
   }
 
   function fuzzyScore(query, value) {
-    if (!query) return 0;
+    if (!query || value === query) return 0;
 
+    const fuzzyStart = 10000;
     const exactIndex = value.indexOf(query);
-    if (exactIndex !== -1) return exactIndex;
+    if (exactIndex !== -1) return 1 + Math.min(exactIndex, fuzzyStart - 2);
 
     let queryIndex = 0;
     let previousMatch = -1;
-    let score = 100;
+    let score = 0;
 
     for (
       let valueIndex = 0;
@@ -422,7 +423,7 @@
       queryIndex += 1;
     }
 
-    return queryIndex === query.length ? score : Number.POSITIVE_INFINITY;
+    return queryIndex === query.length ? fuzzyStart + Math.max(0, score) : Number.POSITIVE_INFINITY;
   }
 
   function isTrack(uri) {
@@ -1066,6 +1067,7 @@
         .map(({ playlist }) => playlist);
       selectedIndex = 0;
       render();
+      list.scrollTop = 0;
       live.textContent = `${visiblePlaylists.length} matching ${
         visiblePlaylists.length === 1 ? 'playlist' : 'playlists'
       }`;

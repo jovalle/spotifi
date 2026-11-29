@@ -15,6 +15,30 @@ test('playlist overlay backgrounds survive missing Spicetify theme variables', (
   assert.match(source, /\.item-card \{[^}]*background-color: var\(--adder-fill\)/);
 });
 
+test('playlist search ranks literal title matches first and resets the viewport', () => {
+  const helpers = source.slice(source.indexOf('  function normalize('), source.indexOf('  function isTrack('));
+  const filter = source.slice(source.indexOf('    function filterPlaylists('), source.indexOf('    async function refreshPlaylists('));
+  const longTitle = 'Classics '.repeat(18) + 'JÁY';
+  const list = { scrollTop: 320 };
+  const context = {
+    allPlaylists: ['Jazz and Yesterday', longTitle, 'Jay Z', 'Jay', 'Jazz Tonight'].map((name) => ({ name, saved: false })),
+    input: { value: 'jay' },
+    list,
+    live: {},
+    render() {},
+    RESULT_LIMIT: 20,
+  };
+  const result = vm.runInNewContext(helpers + filter + `
+    let visiblePlaylists;
+    let selectedIndex = 9;
+    filterPlaylists();
+    ({ names: visiblePlaylists.map(({ name }) => name), selectedIndex });
+  `, context);
+  assert.deepEqual(Array.from(result.names), ['Jay', 'Jay Z', longTitle, 'Jazz and Yesterday']);
+  assert.equal(result.selectedIndex, 0);
+  assert.equal(list.scrollTop, 0);
+});
+
 test('native curation button keeps Spotify click and tooltip behavior', () => {
   const listeners = {};
   const shortcuts = [];
