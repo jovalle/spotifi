@@ -1,0 +1,200 @@
+diff --git a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/Esperanto.java b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/Esperanto.java
+index 5378800..8fdb17e 100644
+--- a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/Esperanto.java
++++ b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/Esperanto.java
+@@ -39,6 +39,12 @@ final class Esperanto {
+     static final class PlayerState {
+         /** The playlist, album or other list that's playing, or null when nothing is loaded. */
+         String contextUri;
++        String contextUrl;
++        long timestamp;
++        long position = -1;
++        boolean playing;
++        boolean paused;
++        boolean buffering;
+         String trackUri;
+         String trackUid;
+         List<String> artistUris = new ArrayList<>();
+@@ -52,12 +58,35 @@ final class Esperanto {
+         Wire.Reader reader = new Wire.Reader(contextPlayerState);
+         while (reader.next()) {
+             switch (reader.field()) {
++                case 1:
++                    state.timestamp = reader.varint();
++                    break;
+                 case 2:
+                     state.contextUri = reader.string();
+                     break;
++                case 3:
++                    state.contextUrl = reader.string();
++                    break;
+                 case 7:
+                     readProvidedTrack(reader.message(), state);
+                     break;
++                case 11:
++                    Wire.Reader position = reader.message();
++                    state.position = 0;
++                    while (position.next()) {
++                        if (position.field() == 1) state.position = position.varint();
++                        else position.skip();
++                    }
++                    break;
++                case 13:
++                    state.playing = reader.varint() != 0;
++                    break;
++                case 14:
++                    state.paused = reader.varint() != 0;
++                    break;
++                case 15:
++                    state.buffering = reader.varint() != 0;
++                    break;
+                 default:
+                     reader.skip();
+             }
+diff --git a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/ExtensionMenus.java b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/ExtensionMenus.java
+index 87ecf19..8b2b913 100644
+--- a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/ExtensionMenus.java
++++ b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/ExtensionMenus.java
+@@ -2,6 +2,7 @@ package app.spicetify.extension.spotify.extensions;
+ 
+ import android.content.Context;
+ import android.util.Log;
++import app.spicetify.extension.spotify.settings.InstalledPatches;
+ import java.lang.reflect.Field;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -22,6 +23,7 @@ import java.util.List;
+  * and the trash sets, so any thread will do. Taps come on the main thread. Nothing here throws.
+  */
+ public final class ExtensionMenus {
++    private static final String LOVE_TRACK = "spotifi_love";
+     private static final String TRASH_SONG = "trash_song";
+     private static final String TRASH_ARTIST = "trash_artist";
+     private static final String SHUFFLE_PLAYLIST = "shuffle_playlist";
+@@ -35,9 +37,12 @@ public final class ExtensionMenus {
+         List<String[]> items = new ArrayList<>();
+         try {
+             Context context = Extensions.appContext();
+-            if (context == null || !Extensions.isOn(context, Extensions.TRASH_BIN)) return items;
++            if (context == null) return items;
+             String uri = link(collectionTrack, TRACK_METADATA);
+-            if (uri != null) {
++            if (InstalledPatches.spotifi() && Curation.isTrack(uri)) {
++                items.add(new String[] {LOVE_TRACK, "Toggle Love"});
++            }
++            if (uri != null && Extensions.isOn(context, Extensions.TRASH_BIN)) {
+                 items.add(new String[] {TRASH_SONG,
+                         TrashBin.isSongTrashed(uri) ? "Take song out of trash" : "Throw song to trash"});
+             }
+@@ -70,9 +75,13 @@ public final class ExtensionMenus {
+     public static void onTrackItem(String id, Object collectionTrack) {
+         try {
+             Context context = Extensions.appContext();
+-            if (context == null || !TRASH_SONG.equals(id)) return;
++            if (context == null) return;
+             String uri = link(collectionTrack, TRACK_METADATA);
+-            if (uri != null) TrashBin.setSong(context, uri, !TrashBin.isSongTrashed(uri));
++            if (InstalledPatches.spotifi() && LOVE_TRACK.equals(id)) {
++                PlayerControls.toggleMenuLove(context, uri);
++            } else if (TRASH_SONG.equals(id) && uri != null && Extensions.isOn(context, Extensions.TRASH_BIN)) {
++                TrashBin.setSong(context, uri, !TrashBin.isSongTrashed(uri));
++            }
+         } catch (Throwable e) {
+             Log.w("Spicetify", "Track menu item " + id + " failed", e);
+         }
+diff --git a/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/InstalledPatches.java b/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/InstalledPatches.java
+index bd17b8d..54b1713 100644
+--- a/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/InstalledPatches.java
++++ b/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/InstalledPatches.java
+@@ -32,6 +32,10 @@ public final class InstalledPatches {
+         return false;
+     }
+ 
++    public static boolean spotifi() {
++        return false;
++    }
++
+     public static boolean extensions() {
+         return false;
+     }
+diff --git a/patches/src/main/smali/MenuBridge.smali b/patches/src/main/smali/MenuBridge.smali
+index 230e22b..a3db1b1 100644
+--- a/patches/src/main/smali/MenuBridge.smali
++++ b/patches/src/main/smali/MenuBridge.smali
+@@ -25,7 +25,7 @@
+ 
+ # p2 is MenuAction's menu: 0 for the track menu, 1 for the artist menu.
+ .method private static append(Ljava/util/List;Ljava/lang/Object;I)Ljava/util/List;
+-    .locals 4
++    .locals 5
+     :try_start
+     if-nez p2, :artist_items
+     invoke-static {p1}, Lapp/spicetify/extension/spotify/extensions/ExtensionMenus;->trackItems(Ljava/lang/Object;)Ljava/util/List;
+@@ -41,8 +41,6 @@
+ 
+     new-instance v0, Ljava/util/ArrayList;
+     invoke-direct {v0, p0}, Ljava/util/ArrayList;-><init>(Ljava/util/Collection;)V
+-    sget-object v3, Lp/c5z;->c:Lp/c5z;
+-
+     invoke-interface {v2}, Ljava/util/List;->iterator()Ljava/util/Iterator;
+     move-result-object v2
+     :next_item
+@@ -52,6 +50,17 @@
+     invoke-interface {v2}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+     move-result-object v1
+     check-cast v1, [Ljava/lang/String;
++    const/4 v4, 0x0
++    aget-object v4, v1, v4
++    const-string v3, "spotifi_love"
++    invoke-virtual {v3, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v4
++    if-eqz v4, :trash_icon
++    sget-object v3, Lp/x6z;->c:Lp/x6z;
++    goto :make_item
++    :trash_icon
++    sget-object v3, Lp/c5z;->c:Lp/c5z;
++    :make_item
+     invoke-static {v1, p1, p2, v3}, Lapp/spicetify/extension/spotify/extensions/nativebridge/MenuBridge;->item([Ljava/lang/String;Ljava/lang/Object;ILp/ldz;)Lp/ygn;
+     move-result-object v1
+     invoke-virtual {v0, v1}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+diff --git a/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/ArtworkLoader.java b/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/ArtworkLoader.java
+--- a/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/ArtworkLoader.java
++++ b/extensions/extension/src/main/java/app/spicetify/extension/spotify/settings/ArtworkLoader.java
+@@ -22,7 +22,7 @@
+ import java.util.function.BiConsumer;
+ 
+ /** Loads server artwork off the main thread into a small memory cache. */
+-final class ArtworkLoader {
++public final class ArtworkLoader {
+     private static final String TAG = "SpicetifyArtwork";
+     private static final int MAX_BYTES = 8 * 1024 * 1024;
+     private static final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(
+@@ -45,7 +45,7 @@
+      * Shows {@code placeholder} centred until {@code url} loads, then the image cropped to fill.
+      * A new request for the same view cancels the previous one, so recycled rows never wait on stale loads.
+      */
+-    static void into(ImageView view, String url, int size, Drawable placeholder) {
++    public static void into(ImageView view, String url, int size, Drawable placeholder) {
+         Future<?> previous = pending.remove(view);
+         if (previous != null) previous.cancel(true);
+         view.setTag(url);
+diff --git a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/PlayerBridge.java b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/PlayerBridge.java
+--- a/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/PlayerBridge.java
++++ b/extensions/extension/src/main/java/app/spicetify/extension/spotify/extensions/PlayerBridge.java
+@@ -36,6 +36,7 @@
+     private static final String GET_STATE = "sp://esperanto/" + Esperanto.CONTEXT_PLAYER + "/GetState";
+     private static final long FIRST_REOPEN_MILLIS = 1000;
+     private static final long LAST_REOPEN_MILLIS = 60_000;
++    private static final StateListener SAVED_IN_PLAYBACK = state -> {};
+ 
+     /**
+      * One daemon thread, parked while idle. {@link #post} is strictly first in, first out: on this
+@@ -96,6 +97,8 @@
+             Context application = application(nativeRouter);
+             if (application != null) Extensions.setAppContext(application);
+             attach(CosmosRouter.reflective(nativeRouter));
++            // Saved In can also open from the mini player, without attached Now Playing controls.
++            if (InstalledPatches.spotifi()) addStateListener(SAVED_IN_PLAYBACK);
+             if (!extensionsInstalled) return;
+             Context context = Extensions.appContext();
+             if (context == null) {

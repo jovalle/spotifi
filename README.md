@@ -84,17 +84,23 @@ just configure          # installs missing dependencies
 open -a Spotify         # sign in, then run just configure again
 ```
 
+### Android
+
+![Android](assets/android.png)
+
+Spotify patching through Morphe is automated by `just configure`; there is no separate manual patch step. Run it after signing in, and rerun it after Spotify updates to reconcile the installation. Use `just check` to inspect whether the installed setup matches the project configuration.
+
 ## Commands
 
-| Command | Purpose |
-| --- | --- |
-| `just configure` | Reconcile dependencies, Spotify, the mini player and an installed Stream Deck |
-| `just check` | Show differences between installed Spotify/Spicetify and the defined modules; returns zero when differences are found; nonzero if inspection fails |
-| `make check` | Run lint, formatting checks and regression tests |
-| `make fmt` | Format and fix Python code |
-| `make lint`, `make test` | Run individual maintenance checks |
-| `make build` | Build a source archive and wheel |
-| `make build-mini`, `make test-mini` | Build and test the macOS companion |
+| Command                             | Purpose                                                                                                                                            |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just configure`                    | Reconcile dependencies, Spotify, the mini player and an installed Stream Deck                                                                      |
+| `just check`                        | Show differences between installed Spotify/Spicetify and the defined modules; returns zero when differences are found; nonzero if inspection fails |
+| `make check`                        | Run lint, formatting checks and regression tests                                                                                                   |
+| `make fmt`                          | Format and fix Python code                                                                                                                         |
+| `make lint`, `make test`            | Run individual maintenance checks                                                                                                                  |
+| `make build`                        | Build a source archive and wheel                                                                                                                   |
+| `make build-mini`, `make test-mini` | Build and test the macOS companion                                                                                                                 |
 
 Enhancement modules live in `modules/`; `modules/manifest.json` defines their extension files and load order. `just check` reports missing or retired extensions, configuration paths, bundle wiring and file diffs without changing the installation.
 
