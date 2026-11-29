@@ -1335,12 +1335,11 @@
     const menu = nativeItem?.closest('[role="menu"]');
     if (!nativeItem || !menu || menu.querySelector('[data-jsh-adder-context-item]')) return false;
 
-    const wrapper = nativeItem.parentElement?.cloneNode(true);
-    const button = wrapper?.querySelector('[role="menuitem"]');
-    if (!wrapper || !button) return false;
-
+    const button = nativeItem.cloneNode(true);
     button.dataset.jshAdderContextItem = '';
-    button.removeAttribute('aria-expanded');
+    for (const attribute of ['id', 'data-key', 'aria-controls', 'aria-expanded', 'aria-haspopup', 'aria-keyshortcuts']) {
+      button.removeAttribute(attribute);
+    }
     const icon = button.querySelector('svg.e-10451-icon:not(.main-contextMenu-subMenuIcon)');
     if (icon) {
       icon.style.removeProperty('--encore-icon-fill');
@@ -1377,7 +1376,14 @@
         }
       });
     });
-    nativeItem.parentElement.insertAdjacentElement('afterend', wrapper);
+    const row = nativeItem.parentElement;
+    if (row.matches('li[role="presentation"]')) {
+      const wrapper = row.cloneNode(false);
+      wrapper.append(button);
+      row.after(wrapper);
+    } else {
+      nativeItem.after(button);
+    }
     return true;
   }
 
