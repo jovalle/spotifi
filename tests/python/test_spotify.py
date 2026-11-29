@@ -480,7 +480,8 @@ class SpotifyTests(IsolatedSpotify):
                 else:
                     spotify_api.configure(yes=True)
                 self.assertEqual(self.apply.call_count, len(states))
-                self.assertEqual(self.close.call_count, len(states))
+                # A repair closes Spotify again after reapplying, in case the updater relaunched it.
+                self.assertEqual(self.close.call_count, 2 * len(states) - 1)
                 self.assertEqual(self.open.call_count, len(states))
 
     def test_relaunch_check_mac_and_linux(self):

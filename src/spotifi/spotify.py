@@ -571,9 +571,10 @@ def check():
     content = index.read_text(errors="replace") if index.is_file() else ""
     if not index.is_file():
         add("Spotify bundle", "Missing index.html")
-    elif "spicetifyWrapper.js" not in content or not (
-        index.parent / "helper/spicetifyWrapper.js"
-    ).is_file():
+    elif (
+        "spicetifyWrapper.js" not in content
+        or not (index.parent / "helper/spicetifyWrapper.js").is_file()
+    ):
         add("Spotify bundle", "Missing Spicetify helper")
     for module, names in MODULES.items():
         for name in names:
@@ -679,6 +680,10 @@ def configure(force=False, yes=False):
             try:
                 with ui.spinner("Reapplying Spicetify extensions"):
                     configure_spicetify(binary, spotify, prefs, True)
+                # Spotify's updater can relaunch the app while the bundle is rewritten, leaving
+                # a process that loaded the unpatched bundle.
+                with ui.spinner("Closing Spotify"):
+                    stop_spotify()
             except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
                 try:
                     open_spotify(was_flatpak=flatpak)
