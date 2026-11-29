@@ -81,10 +81,9 @@ func loadConfig(_ url: URL) throws -> [String: Any] {
 }
 
 final class SquarePanel: NSPanel {
-    var visibilityChanged: (() -> Void)?
+    var dismiss: (() -> Void)?
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
-    override func orderOut(_ sender: Any?) { super.orderOut(sender); visibilityChanged?() }
+    override func cancelOperation(_ sender: Any?) { dismiss?() }
 }
 
 final class Gradient: NSView {
@@ -193,6 +192,7 @@ func displayedState(_ snapshot: [String: Any], _ commands: [[String: Any]]) -> [
 }
 
 final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let spotifyBundleID = "com.spotify.client"
     let configURL: URL
     var config: [String: Any]
     var token: String { config["token"] as! String }
@@ -217,7 +217,10 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var musicResults: [[String: Any]] = []
     var imageURL = ""
     var imageTask: URLSessionDataTask?
-    var visibleActions = false
+    private var actionHotkeysEnabled = false
+    private var unlikePressTime: TimeInterval?
+    private var panelEnabled: Bool { config["visible"] as? Bool ?? true }
+    private var windowTimer: Timer?
     let artwork = NSImageView()
     let shade = Gradient()
     let title = NSTextField(labelWithString: "Waiting for Spotify")
@@ -236,11 +239,12 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        let showInitially = config["visible"] as? Bool ?? true
         makePanel()
         installHotkeyHandler()
         registerToggle()
-        if showInitially { panel.orderFrontRegardless(); save() }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        watchSpotifyWindow()
         do {
             let params = NWParameters.tcp
             params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
@@ -258,6 +262,7 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func connectionChanged() {
         if !connected {
+            unlikePressTime = nil
             showNotice("Spotify disconnected — actions disabled")
             buttons.forEach { $0.isEnabled = false }
             queueButton.isEnabled = false
@@ -286,7 +291,7 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             panel.standardWindowButton(button)?.isHidden = true
         }
-        panel.visibilityChanged = { [weak self] in self?.refreshActionHotkeys() }
+        panel.dismiss = { [weak self] in self?.hidePanel() }
         panel.delegate = self
         panel.isFloatingPanel = config["alwaysOnTop"] as? Bool ?? true
         panel.level = panel.isFloatingPanel ? .floating : .normal
@@ -295,8 +300,7 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.aspectRatio = NSSize(width: 1, height: 1)
         panel.minSize = NSSize(width: 140, height: 140)
         panel.maxSize = NSSize(width: 640, height: 640)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        if #available(macOS 14.0, *) { panel.collectionBehavior.insert(.canJoinAllApplications) }
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.backgroundColor = .black
         panel.isOpaque = true
@@ -344,7 +348,7 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         content.addSubview(queueButton)
         let menu = NSMenu()
-        for (text, action) in [("Hide Mini Player", #selector(toggle)),
+        for (text, action) in [("Hide Mini Player", #selector(hidePanel)),
                                ("Always on Top", #selector(toggleAlwaysOnTop(_:)))] {
             let item = NSMenuItem(title: text, action: action, keyEquivalent: "")
             item.target = self
@@ -400,18 +404,83 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shade.frame = NSRect(x: 0, y: 0, width: size.width, height: y + padding)
     }
 
-    func clampPosition() {
-        guard !NSScreen.screens.contains(where: { $0.visibleFrame.contains(panel.frame) }),
-              let screen = NSScreen.main else { return }
+    func clampPosition(to visibleFrame: NSRect? = nil) {
+        if visibleFrame == nil && NSScreen.screens.contains(where: { $0.visibleFrame.contains(panel.frame) }) { return }
+        guard let visibleFrame = visibleFrame ?? NSScreen.main?.visibleFrame,
+              !visibleFrame.contains(panel.frame) else { return }
         var frame = panel.frame
-        frame.origin.x = min(max(frame.minX, screen.visibleFrame.minX), screen.visibleFrame.maxX - frame.width)
-        frame.origin.y = min(max(frame.minY, screen.visibleFrame.minY), screen.visibleFrame.maxY - frame.height)
+        frame.origin.x = max(visibleFrame.minX, min(frame.minX, visibleFrame.maxX - frame.width))
+        frame.origin.y = max(visibleFrame.minY, min(frame.minY, visibleFrame.maxY - frame.height))
+        guard frame != panel.frame else { return }
         panel.setFrame(frame, display: false)
+    }
+
+    private func spotifyScreen(for spotify: NSRunningApplication) -> NSScreen? {
+        guard !spotify.isHidden,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                  kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == spotify.processIdentifier &&
+                                      window[kCGWindowLayer as String] as? Int == 0 {
+            guard let info = window[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: info as CFDictionary) else { continue }
+            let displays = NSScreen.screens.compactMap { screen -> (screen: NSScreen, area: CGFloat)? in
+                guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+                else { return nil }
+                let overlap = CGDisplayBounds(id).intersection(bounds)
+                return overlap.isEmpty ? nil : (screen, overlap.width * overlap.height)
+            }
+            if let display = displays.max(by: { $0.area < $1.area }) { return display.screen }
+        }
+        return nil
+    }
+
+    private var spotifyWindowIsActive: Bool {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication,
+              frontmost.bundleIdentifier == spotifyBundleID else { return false }
+        return spotifyScreen(for: frontmost) != nil
+    }
+
+    private func focusSpotify() {
+        let workspace = NSWorkspace.shared
+        guard let url = workspace.urlForApplication(withBundleIdentifier: spotifyBundleID) else { return }
+        workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    @objc private func spaceChanged(_ notification: Notification) {
+        refreshPanel()
+    }
+
+    private func refreshPanel() {
+        let spotify = NSRunningApplication.runningApplications(withBundleIdentifier: spotifyBundleID).first
+        updatePanel(in: panelEnabled ? spotify.flatMap(spotifyScreen(for:))?.visibleFrame : nil,
+            spotifyRunning: spotify != nil)
+    }
+
+    func updatePanel(in spotifyFrame: NSRect?, spotifyRunning: Bool) {
+        guard panelEnabled, spotifyRunning else {
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
+        clampPosition(to: spotifyFrame)
+        if !panel.isVisible || (spotifyFrame != nil && !panel.isOnActiveSpace) { panel.orderFrontRegardless() }
+    }
+
+    private func watchSpotifyWindow() {
+        windowTimer?.invalidate()
+        windowTimer = nil
+        refreshPanel()
+        guard panelEnabled else { return }
+        // Space notifications are immediate. Window moves in Spotify
+        // need a WindowServer check since AppKit only sends those events to the owner.
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.refreshPanel()
+        }
+        timer.tolerance = 0.2
+        windowTimer = timer
     }
 
     func save() {
         config["bounds"] = [panel.frame.minX, panel.frame.minY, panel.frame.width]
-        config["visible"] = panel.isVisible
         config["alwaysOnTop"] = panel.isFloatingPanel
         do { try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]).write(to: configURL, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
@@ -419,7 +488,6 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func windowDidResize(_ notification: Notification) { layout(); save() }
     func windowDidMove(_ notification: Notification) { save() }
-    func windowWillClose(_ notification: Notification) { visibleActions = false; refreshActionHotkeys() }
     func windowDidChangeScreen(_ notification: Notification) { clampPosition() }
     @objc func toggleAlwaysOnTop(_ sender: NSMenuItem) {
         panel.isFloatingPanel.toggle()
@@ -427,10 +495,16 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sender.state = panel.isFloatingPanel ? .on : .off
         save()
     }
-    @objc func toggle() {
-        if panel.isVisible { panel.orderOut(nil); save() }
-        else { clampPosition(); panel.orderFrontRegardless(); save() }
-        refreshActionHotkeys()
+    @objc func hidePanel() {
+        config["visible"] = false
+        watchSpotifyWindow()
+        save()
+    }
+    func showPanel() {
+        config["visible"] = true
+        watchSpotifyWindow()
+        if panel.isVisible && !panel.isOnActiveSpace { panel.orderFrontRegardless() }
+        save()
     }
     @objc func clicked(_ button: NSButton) { action(button.tag + 1) }
     @objc func openQueue() { action(19) }
@@ -490,8 +564,12 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         let accountChanged = snapshot["account"] as? String != state["account"] as? String
+        let trackChanged = snapshot["uri"] as? String != state["uri"] as? String
         if accountChanged { commands.removeAll(); showNotice("") }
-        if accountChanged || snapshot["uri"] as? String != state["uri"] as? String {
+        if accountChanged || trackChanged || snapshot["liked"] as? Bool != state["liked"] as? Bool {
+            unlikePressTime = nil
+        }
+        if accountChanged || trackChanged {
             showNotice("")
             buttons.forEach { $0.layer?.removeAllAnimations() }
         }
@@ -539,15 +617,19 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshActionHotkeys()
     }
 
-    func action(_ id: Int) {
-        if id == 0 { toggle(); return }
+    func action(_ id: Int, fromShortcut: Bool = false) {
+        if id == 0 {
+            if panel.isVisible && panel.isOnActiveSpace { hidePanel() }
+            else { showPanel() }
+            return
+        }
         if id == 18 || id == 19 {
-            NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").first?.activate(options: [])
+            if !spotifyWindowIsActive { focusSpotify() }
             if connected { queueAction(id) }
             return
         }
         guard [1, 2, 3, 13, 14, 15, 16, 17].contains(id) else { return }
-        guard panel.isVisible, connected,
+        guard connected,
               snapshot["supported"] as? Bool == true else { showNotice("Play a track in Spotify first"); return }
         let pending = commands.contains { command in
             let action = command["action"] as? String
@@ -561,13 +643,11 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if id == 13 && (snapshot["removal"] as? [String: Any])?["enabled"] as? Bool != true {
             showNotice((snapshot["removal"] as? [String: Any])?["reason"] as? String ?? "Remove unavailable"); return
         }
-        if id == 3 {
-            NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").first?.activate(options: [])
-        }
-        queueAction(id)
+        if id == 3 && !spotifyWindowIsActive { focusSpotify() }
+        queueAction(id, confirmUnlike: fromShortcut)
     }
 
-    func queueAction(_ id: Int, action: String? = nil) {
+    func queueAction(_ id: Int, action: String? = nil, confirmUnlike: Bool = false) {
         let removal = snapshot["removal"] as? [String: Any] ?? [:]
         let names = [1: "love", 2: "like", 3: "add", 14: "previous", 15: "next", 16: "seek-back", 17: "seek-forward", 18: "keys", 19: "queue", 20: "shuffle", 21: "randomize"]
         var command: [String: Any] = ["id": UUID().uuidString, "action": action ?? names[id] ?? (removal["action"] as? String ?? "remove"),
@@ -576,7 +656,16 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "expires": Date().timeIntervalSince1970 * 1000 + 5000]
         if id <= 2 {
             let current = displayedState(snapshot, commands)
-            command["value"] = !(current[id == 1 ? "loved" : "liked"] as? Bool ?? false)
+            let value = !(current[id == 1 ? "loved" : "liked"] as? Bool ?? false)
+            if id == 2 && confirmUnlike && !value {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard let firstPress = unlikePressTime, now - firstPress <= 0.5 else {
+                    unlikePressTime = now
+                    return
+                }
+            }
+            unlikePressTime = nil
+            command["value"] = value
         }
         if id == 20 { command["value"] = !(snapshot["shuffle"] as? Bool ?? false) }
         commands.append(command)
@@ -601,7 +690,7 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                 nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr else { return OSStatus(eventNotHandledErr) }
             if GetEventKind(event) == UInt32(kEventHotKeyReleased) { app.pressed.remove(key.id) }
-            else if app.pressed.insert(key.id).inserted { app.action(Int(key.id)) }
+            else if app.pressed.insert(key.id).inserted { app.action(Int(key.id), fromShortcut: true) }
             return noErr
         }, types.count, &types, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
         if status != noErr { showNotice("Could not install shortcut handler (\(status))") }
@@ -623,9 +712,9 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
         _ = register(18, "/", code: UInt32(kVK_ANSI_Slash))
     }
     func refreshActionHotkeys() {
-        let enabled = panel.isVisible && connected && snapshot["supported"] as? Bool == true
-        guard enabled != visibleActions else { return }
-        visibleActions = enabled
+        let enabled = eventHandler != nil && connected && snapshot["supported"] as? Bool == true
+        guard enabled != actionHotkeysEnabled else { return }
+        actionHotkeysEnabled = enabled
         for (id, ref) in shortcuts where id != 0 && id != 18 { UnregisterEventHotKey(ref); shortcuts.removeValue(forKey: id) }
         pressed.formIntersection([0, 18])
         if enabled {
@@ -868,6 +957,8 @@ final class Mini: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        windowTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         eventConnection?.cancel(); syncTimeout?.cancel()
         seekTimeout?.cancel(); seekReply?()
         save(); listener?.cancel(); imageTask?.cancel()
@@ -906,10 +997,17 @@ if CommandLine.arguments.dropFirst().first == "--validate-config" {
     if CommandLine.arguments.contains("--ui-self-test") {
         _ = NSApplication.shared
         let testConfig = FileManager.default.temporaryDirectory.appendingPathComponent("mini-feedback-\(UUID().uuidString).json")
-        try! JSONSerialization.data(withJSONObject: ["token": String(repeating: "a", count: 64), "port": 47684]).write(to: testConfig)
+        try! JSONSerialization.data(withJSONObject: ["token": String(repeating: "a", count: 64), "port": 47684,
+            "visible": true]).write(to: testConfig)
         defer { try? FileManager.default.removeItem(at: testConfig) }
         let mini = try! Mini(configURL: testConfig)
         mini.makePanel()
+        assert(!mini.panel.collectionBehavior.contains(.canJoinAllSpaces),
+            "Mini Player must not automatically join every Space")
+        if #available(macOS 14.0, *) {
+            assert(!mini.panel.collectionBehavior.contains(.canJoinAllApplications),
+                "Mini Player must not automatically join other apps' full-screen Spaces")
+        }
         func loveRequest(_ body: [String: Any], method: String = "POST") -> Request {
             Request(method: method, path: "/love", headers: [:], body: try! JSONSerialization.data(withJSONObject: body))
         }
@@ -960,10 +1058,27 @@ if CommandLine.arguments.dropFirst().first == "--validate-config" {
         assert(restored.panel.level == .normal && restored.panel.contentView!.menu!.items[1].state == .off)
         assert(NSApp.sendAction(onTop.action!, to: onTop.target, from: onTop))
         assert(mini.panel.level == .floating && onTop.state == .on)
-        mini.panel.orderFrontRegardless()
+        let spotifyFrame = NSRect(x: 0, y: 0, width: 1000, height: 1000)
+        mini.updatePanel(in: spotifyFrame, spotifyRunning: true)
+        assert(mini.panel.isVisible && spotifyFrame.contains(mini.panel.frame))
+        let panelFrame = mini.panel.frame
+        mini.updatePanel(in: nil, spotifyRunning: true)
+        assert(mini.panel.isVisible && mini.panel.frame == panelFrame,
+            "Minimizing the Spotify window must keep the Mini Player visible in place")
+        mini.updatePanel(in: nil, spotifyRunning: false)
+        mini.save()
+        assert(!mini.panel.isVisible && (try! loadConfig(testConfig))["visible"] as? Bool == true)
+        mini.updatePanel(in: nil, spotifyRunning: true)
         assert(mini.panel.isVisible)
         let hide = menu.items[0]
         assert(NSApp.sendAction(hide.action!, to: hide.target, from: hide))
+        mini.updatePanel(in: nil, spotifyRunning: true)
+        assert(!mini.panel.isVisible && mini.config["visible"] as? Bool == false)
+        mini.showPanel()
+        mini.updatePanel(in: spotifyFrame, spotifyRunning: true)
+        assert(mini.panel.isVisible && mini.config["visible"] as? Bool == true)
+        mini.panel.cancelOperation(nil)
+        mini.updatePanel(in: spotifyFrame, spotifyRunning: true)
         assert(!mini.panel.isVisible && mini.config["visible"] as? Bool == false)
         for width in stride(from: 140.0, through: 640.0, by: 20) {
             mini.panel.setFrame(NSRect(x: 100, y: 100, width: width, height: width), display: false)
@@ -1043,6 +1158,11 @@ if CommandLine.arguments.dropFirst().first == "--validate-config" {
         mini.queueAction(19)
         assert(mini.commands.map { $0["action"] as? String } == ["next", "previous", "seek-back", "seek-forward", "keys", "queue"])
         mini.commands.removeAll()
+        mini.hidePanel()
+        mini.action(15, fromShortcut: true)
+        assert(mini.commands.last?["action"] as? String == "next",
+            "The Next shortcut must work while the Mini Player is hidden")
+        mini.commands.removeAll()
         mini.panel.orderFrontRegardless()
         mini.update(initial.merging(["removal": ["enabled": false]]) { _, new in new })
         mini.action(13)
@@ -1115,6 +1235,28 @@ if CommandLine.arguments.dropFirst().first == "--validate-config" {
         mini.update(changed)
         mini.complete([["id": "test", "ok": false, "message": "Old track failure"]])
         assert(mini.notice.stringValue.isEmpty, "late feedback must not affect the new track")
+
+        mini.update(confirmed)
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.isEmpty, "One global Like press must leave a liked track alone")
+        Thread.sleep(forTimeInterval: 0.6)
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.isEmpty, "An expired first press must not confirm Unlike")
+        var otherTrack = confirmed
+        otherTrack["uri"] = "spotify:track:two"
+        mini.update(otherTrack)
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.isEmpty, "The first press on a different track must not confirm Unlike")
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.last?["value"] as? Bool == false, "A second quick press must unlike the same track")
+        mini.commands.removeAll()
+        mini.update(initial)
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.last?["value"] as? Bool == true, "A single press must like an unliked track")
+        mini.action(2, fromShortcut: true)
+        assert(mini.commands.count == 1, "A second press after liking must leave the new Like alone")
+        mini.action(2)
+        assert(mini.commands.last?["value"] as? Bool == false, "The Mini Player button must still toggle on click")
     }
     let body = Data("{}".utf8)
     let packet = Data("POST /sync HTTP/1.1\r\nContent-Length: 2\r\n\r\n".utf8) + body

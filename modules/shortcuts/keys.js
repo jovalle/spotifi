@@ -83,7 +83,7 @@
           ['Rewind or fast-forward 10 seconds', m('<'), m('>')],
           ['These shortcuts', m('/')],
         ],
-        'Track actions work while the mini player is visible.',
+        'Track actions work with the mini player hidden. Press Like twice quickly to unlike.',
       ]);
     }
     return list;
