@@ -696,6 +696,32 @@ test('now-playing view title also opens the playing context', () => {
   ]);
 });
 
+test('now-playing covers open the album when playback comes from an internal list', () => {
+  const album = 'spotify:album:actual';
+  const context = { uri: 'spotify:list:internal' };
+  for (const [selector, item] of [
+    ['[data-testid="cover-art-slot"] a[href]', { album: { uri: album } }],
+    ['[data-testid="now-playing-widget-v2"] [data-testid="cover-art-button"]', { metadata: { album_uri: album } }],
+  ]) {
+    const { event, pushed } = clickTitle({
+      context,
+      item: { ...item, uri: 'spotify:track:t1', uid: 'row1' },
+      index: { pageIndex: 1, itemIndex: 4 },
+    }, { target: new Element(selector) });
+    assert.deepEqual(pushed, [{ pathname: '/album/actual', search: '' }]);
+    assert.equal(event.defaultPrevented, true);
+  }
+});
+
+test('an internal list without an album leaves the native cover click available', () => {
+  const { event, pushed } = clickTitle({
+    context: { uri: 'spotify:list:internal' },
+    item: { uri: 'spotify:track:one' },
+  }, { target: new Element('[data-testid="now-playing-widget-v2"] [data-testid="cover-art-button"]') });
+  assert.deepEqual(pushed, []);
+  assert.equal(event.defaultPrevented, false);
+});
+
 test('now-playing title uses the playing item index in an album context', () => {
   const { pushed } = clickTitle({
     context: { uri: 'spotify:album:alb' },

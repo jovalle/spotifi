@@ -315,8 +315,15 @@
 
     // Match Spotify's Go to Now Playing shortcut, including the page and row position.
     const trackContext = context.uri.startsWith('spotify:track:');
+    const listContext = context.uri.startsWith('spotify:list:');
     let contextUri = context.uri;
-    if (trackContext || (item.provider === 'queue' && !context.uri.startsWith('spotify:playlist:'))) contextUri = item.album?.uri || item.uri;
+    if (listContext) {
+      // Internal lists have no desktop page. Open the album without the list's row position.
+      contextUri = item.album?.uri || item.metadata?.album_uri;
+      if (!contextUri?.startsWith('spotify:album:')) return null;
+    } else if (trackContext || (item.provider === 'queue' && !context.uri.startsWith('spotify:playlist:'))) {
+      contextUri = item.album?.uri || item.uri;
+    }
     if (contextUri === 'spotify:internal:local-files' || contextUri === 'spotify:local-files') {
       contextUri = 'spotify:collection:local-files';
     }
@@ -328,6 +335,7 @@
       return null;
     }
     if (!pathname) return null;
+    if (listContext) return { pathname, search: '' };
 
     const params = new URLSearchParams();
     // Spotify resolves playlist uid links by loading the entire list. Scroll by
