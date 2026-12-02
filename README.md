@@ -18,6 +18,7 @@
 
 - [Features](#features)
   - [Love and Like](#love-and-like)
+  - [Album Artwork Viewer](#album-artwork-viewer)
   - [Mini Player](#mini-player)
   - [Add to Playlist Overlay](#add-to-playlist-overlay)
   - [Lyrics Viewer](#lyrics-viewer)
@@ -41,6 +42,10 @@ The adjacent Spotify control keeps its native add and playlist-menu behavior.
 The X below the playing track's add button marks it for removal from the playing playlist when the track changes. Click again to cancel. In supported personalized playlists, it hides the track in that playlist instead; the control is hidden where neither action is available.
 
 ![Love/Like/Add](assets/traffic-light-controls.png)
+
+### Album Artwork Viewer
+
+Hover over or Tab to the cover in the Now Playing sidebar or bottom bar, then choose the expand icon. The cover fits the Spotify window and stays open when playback moves on. Scroll or use **−** and **+** to zoom, and drag to pan. Use the fit icon to reset the view, or close with **×** or **Escape**.
 
 ### Mini Player
 

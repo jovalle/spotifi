@@ -1,7 +1,7 @@
 {
   "settings": ["settings.js"],
   "library": ["add.js", "folders.js"],
-  "playback": ["play.js"],
+  "playback": ["play.js", "artwork.js"],
   "library-controls": ["like.js", "loved-cover.js", "love.js", "remove-later.js"],
   "lyrics": ["lyrics.js"],
   "mini": ["mini.js"],
