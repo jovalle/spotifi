@@ -57,13 +57,13 @@ A resizable, square macOS player with artwork, metadata, curation controls, and 
 
 A searchable playlist overlay for tracks and albums.
 
-![Adder](assets/add.png)
+<img src="assets/add.png" alt="Adder" width="480">
 
 ### Lyrics Viewer
 
 Standalone window for live lyrics.
 
-![Lyrics Viewer](assets/lyrics.png)
+<img src="assets/lyrics.png" alt="Lyrics Viewer" height="480">
 
 ### Stream Deck
 
@@ -91,7 +91,7 @@ open -a Spotify         # sign in, then run just configure again
 
 ### Android
 
-![Android](assets/android.png)
+<img src="assets/android.png" alt="Android" height="480">
 
 Spotify patching through Morphe is automated by `just configure`; there is no separate manual patch step. Run it after signing in, and rerun it after Spotify updates to reconcile the installation. Use `just check` to inspect whether the installed setup matches the project configuration.
 
